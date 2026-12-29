@@ -232,7 +232,7 @@ def supported_summary(result, evidence, kind):
     """Limit model authority to a cited, attributed description of one event.
 
     This checks anchors and specific contradictions, not semantic entailment.
-    The public UI identifies AI summaries and exposes the actual source.
+    The public UI exposes the actual source.
     """
     if not isinstance(result, dict) or set(result) != {"summary", "sources"}:
         return False

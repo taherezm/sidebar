@@ -464,7 +464,7 @@ statuses, source links and polling checkpoints.
 
 ### Docket Entry Object
 
-- `summary_method` is `excerpt` or `claude`. Claude summaries also have exact `sources`.
+- `summary_method` is `excerpt` or `claude`. Entries marked `claude` also have exact `sources`.
 
 Each `docket_entries` item stores:
 
