@@ -48,6 +48,18 @@ def day(entry):
         return ""
 
 
+def days_between(earlier, later):
+    """Whole days from one ISO date to another, or None when either is missing."""
+    if not earlier or not later:
+        return None
+    return (date.fromisoformat(later) - date.fromisoformat(earlier)).days
+
+
+def added(entry):
+    """Date the entry was stored or last given a description. Older entries have none."""
+    return day({"date": entry.get("added")})
+
+
 def ordered(case):
     return sorted((e for e in case.get("docket_entries", []) if isinstance(e, dict)
                    and number(e) and text(e.get("raw_text")) and day(e)),
@@ -107,6 +119,9 @@ def status_change(raw):
 
 
 def event_type(entry):
+    # A document title does not show what a party asked for or what the court did.
+    if entry.get("title_only"):
+        return "other"
     raw = text(entry["raw_text"])
     s = raw.lower().lstrip("* ")
     change = status_change(s)
@@ -172,7 +187,7 @@ def links(entry):
 
 def packet(case, target):
     """Use only this case's earlier raw entries. Do not import present-day labels."""
-    prior = [e for e in ordered(case) if before(e, target)]
+    prior = [e for e in ordered(case) if before(e, target) and not e.get("title_only")]
     related = links(target)
     opening = next((e for e in prior if event_type(e) == "complaint"), None)
     chosen = []
@@ -204,6 +219,8 @@ def significance(entry):
 def excerpt(entry):
     """A visibly quoted fallback, never an unverified paraphrase."""
     raw = text(entry.get("raw_text"))
+    if entry.get("title_only"):
+        return f"CourtListener lists this filing as “{raw}”."
     short = re.split(r"\s*\((?:Attachments?:|Entered:|Filed on |Date Filed:)", raw, maxsplit=1, flags=re.I)[0]
     short = short or raw
     if len(short) > 210:

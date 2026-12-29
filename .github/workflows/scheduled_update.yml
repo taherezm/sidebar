@@ -39,7 +39,7 @@ jobs:
       MAX_DISCOVERY_CANDIDATES: 5
       MAX_DISCOVERY_PASSES_PER_JOB: 20
       MAX_DISCOVERY_JOB_SECONDS: 2700
-      MAX_SUMMARIES_PER_RUN: 100
+      MAX_SUMMARIES_PER_RUN: 250
       # Optional repository variables. Unset values use the conservative
       # authenticated-tier defaults in scripts/cl_client.py.
       CL_REQUESTS_PER_MINUTE: ${{ vars.CL_REQUESTS_PER_MINUTE }}
@@ -163,7 +163,6 @@ jobs:
       - name: Mirror published dockets to Supabase
         id: sync
         timeout-minutes: 5
-        continue-on-error: ${{ inputs.phase != 'mirror' }}
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
         run: python -m scripts.db.sync_supabase --github-oidc --strict

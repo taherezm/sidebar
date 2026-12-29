@@ -129,7 +129,9 @@ def validate_cases(cases: Any) -> list[str]:
         errors.extend(validate_case_summary(case))
         summary_text = clean_text(case.get("plain_language_summary")).lower()
         fingerprint = summary_boilerplate_fingerprint(case)
-        if fingerprint and "available parsed materials do not yet identify" not in summary_text:
+        # Related cases can share a filing date and a generic title such as "Summons Issued".
+        fallback = ("available parsed materials do not yet identify", "courtlistener lists this filing as")
+        if fingerprint and not any(phrase in summary_text for phrase in fallback):
             summary_fingerprints.setdefault(fingerprint, []).append(label)
 
         for entry in case.get("docket_entries", []):

@@ -52,7 +52,9 @@ def last_activity(case: dict[str, Any]) -> str:
 
 def _tier(entry: dict[str, Any]) -> str:
     analysis = entry.get("analysis")
-    return (analysis.get("tier") if isinstance(analysis, dict) else None) or classify(entry.get("raw_text"))
+    tier = (analysis.get("tier") if isinstance(analysis, dict) else None) or classify(entry.get("raw_text"))
+    # A document title alone cannot establish a decision.
+    return "procedural" if entry.get("title_only") and tier == "decisive" else tier
 
 
 def case_row(case: dict[str, Any]) -> dict[str, Any]:

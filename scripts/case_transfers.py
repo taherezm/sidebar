@@ -36,7 +36,7 @@ def district_names(case):
 
 def transfer_order(entry, destination):
     raw = ev.text(entry.get("raw_text"))
-    if not ev.court_entry(raw) or EXCLUDE.search(raw):
+    if entry.get("title_only") or not ev.court_entry(raw) or EXCLUDE.search(raw):
         return False
     return re.match(
         r"^(?:certified copy of (?:conditional )?transfer |opinion and )?order[.:]? "
@@ -101,7 +101,7 @@ def verified_transfers(cases):
         for receipt in ev.ordered(case):
             raw = ev.text(receipt["raw_text"])
             match = RECEIPT.match(raw)
-            if not match or EXCLUDE.search(raw) or "[transferred from" in raw.lower():
+            if receipt.get("title_only") or not match or EXCLUDE.search(raw) or "[transferred from" in raw.lower():
                 continue
             origin = (match[1].lower(), match[2].lower())
             senders = origins.get(origin, [])

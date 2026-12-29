@@ -28,7 +28,7 @@ class CheckpointPersistenceTests(unittest.TestCase):
             "docket_entries": [{"entry_number": "1"}],
         }
 
-        self.assertEqual(update_dockets.case_since_date(case, "2026-06-01"), "2026-06-08")
+        self.assertEqual(update_dockets.case_since_date(case, "2026-06-01"), "2026-05-27")
 
     def test_missing_checkpoint_is_seeded_and_persisted_on_early_break(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -52,7 +52,10 @@ class CheckpointPersistenceTests(unittest.TestCase):
                 encoding="utf-8",
             )
             updates_path.write_text("[]", encoding="utf-8")
-            last_run_path.write_text(json.dumps({"docket_last_run_date": "2026-06-06"}), encoding="utf-8")
+            last_run_path.write_text(
+                json.dumps({"docket_last_run_date": "2026-06-06", "docket_full_reread_queued": "2026-06-01"}),
+                encoding="utf-8",
+            )
 
             fetch_calls: list[dict[str, object]] = []
 
@@ -72,7 +75,7 @@ class CheckpointPersistenceTests(unittest.TestCase):
             persisted_cases = json.loads(cases_path.read_text(encoding="utf-8"))
             persisted_last_run = json.loads(last_run_path.read_text(encoding="utf-8"))
 
-            self.assertEqual(fetch_calls, [{"since_date": "2026-06-04"}])
+            self.assertEqual(fetch_calls, [{"since_date": "2026-05-23"}])
             self.assertEqual(persisted_cases[0]["docket_last_checked"], "2026-06-06")
             self.assertFalse(persisted_last_run["docket_update_complete"])
             self.assertTrue(persisted_last_run["courtlistener_rate_limited"])

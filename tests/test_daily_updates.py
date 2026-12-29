@@ -90,7 +90,7 @@ class DailyChecks(unittest.TestCase):
         self.assertEqual(poll.fetch_new_entries(client, "1", since, {"12"}, 10), ([older], True, False))
         self.assertNotIn("date_filed__gte", client.get_json.call_args_list[0].kwargs["params"])
         c["docket_last_checked"] = "2026-12-05"
-        self.assertEqual(poll.case_since_date(c, "2026-12-01"), "2026-12-03")
+        self.assertEqual(poll.case_since_date(c, "2026-12-01"), "2026-11-21")
 
     def test_mailing_receipts_with_addresses_are_skipped_but_orders_are_retained(self):
         receipt = "***DOCUMENT MAILED 18 Notice of Standing Order placed in U.S. Mail to an address."

@@ -81,7 +81,8 @@ class BriefTests(unittest.TestCase):
             self.assertTrue(note["limit"])
             self.assertIn(focus, note["refs"])
             if briefs.record_note(c, evidence.ordered(c)) and not any(
-                evidence.day(e) > note["through"] for e in c["docket_entries"]
+                evidence.day(e) > note["through"] or briefs.added_after_review(note, e)
+                for e in c["docket_entries"]
             ):
                 b, state, _ = briefs.build(c)
                 self.assertEqual((b["label"], b["focus"]), (label, focus))

@@ -14,8 +14,8 @@ Sidebar tracks U.S. federal cases involving artificial intelligence and intellec
 - Public site repository: `taherezm/undergradtechlaw`
 - Public data path: `tools/sidebar/cases.json` and `tools/sidebar/updates.json`
 - Docket checks are scheduled at 01:17 and 13:17 UTC. Discovery runs at 18:47 UTC each day.
-- Each scheduled run validates and publishes JSON, checks discovery freshness and mirrors the published snapshot to Supabase.
-- Cost controls: discovery classifies at most 5 candidates per pass and automatically runs up to 20 passes or 45 minutes per job; docket summaries are capped at 100 new entries per pass, with up to 2 passes per job
+- Each scheduled run validates and publishes JSON, checks discovery freshness and mirrors the published snapshot to Supabase. A failed mirror sync fails the run.
+- Cost controls: discovery classifies at most 5 candidates per pass and automatically runs up to 20 passes or 45 minutes per job; docket summaries are capped at 250 new entries per pass, with up to 2 passes per job
 - Publication rule: unsummarized or placeholder docket activity is not allowed into public JSON
 
 ## Current Public Version
@@ -175,16 +175,26 @@ With production batching disabled, each eligible case is polled through the shar
 ```text
 GET /api/rest/v4/docket-entries/
   docket=<courtlistener_docket_id>
-  date_filed__gte=<case docket_last_checked - 2 days, or fallback>
+  date_filed__gte=<case docket_last_checked - 14 days, or fallback>
   order_by=-entry_number
   page_size=50
 ```
 
-Each case carries its own `docket_last_checked` checkpoint. When a case is fully checked in a run, its checkpoint advances to that day, even if the run is later rate-limited or capped while checking other cases. This makes progress permanent: a throttled run never causes the next run to refetch windows that already completed. The two-day overlap re-covers entries that are docketed late, and entry-number deduplication makes the overlap harmless.
+Each case carries its own `docket_last_checked` checkpoint. When a case is fully checked in a run, its checkpoint advances to that day, even if the run is later rate-limited or capped while checking other cases. This makes progress permanent: a throttled run never causes the next run to refetch windows that already completed. The 14-day overlap re-covers entries that are docketed or described late, and entry-number deduplication makes the overlap harmless.
 
-Cases are processed stalest-checkpoint-first so repeated rate-limited runs rotate coverage across every open docket instead of starving the cases checked last. Cases without a valid checkpoint are seeded from the global `docket_last_run_date` before polling, so interrupted runs still persist a conservative per-case coverage floor. Newly discovered cases with no stored docket entries are polled from their filing date so the first docket update can backfill the initial case history.
+Apart from the one-time reread described below, cases are processed stalest-checkpoint-first so repeated rate-limited runs rotate coverage across every open docket instead of starving the cases checked last. Cases without a valid checkpoint are seeded from the global `docket_last_run_date` before polling, so interrupted runs still persist a conservative per-case coverage floor. Newly discovered cases with no stored docket entries are polled from their filing date so the first docket update can backfill the initial case history.
 
-Each docket update pass honors `MAX_SUMMARIES_PER_RUN`, which defaults to `100`. The scheduled job runs up to two passes, so a backlogged job can normally fetch and summarize up to 200 entries before deferring the remainder. The per-pass cap is enforced while paginating, so one backlogged docket cannot consume the whole job's API and summary budget, and it is applied before new entries are committed into the public data files so every newly accepted docket entry can be summarized in the same pass. If the cap interrupts a case, `docket_update_complete` is set to `false`, that case's checkpoint is not advanced, and overflow is retried on the next pass or daily run.
+Each docket update pass honors `MAX_SUMMARIES_PER_RUN`, which defaults to `100` and is set to `250` in the production workflow. The scheduled job runs up to two passes, so a backlogged job can normally fetch and summarize up to 500 entries before deferring the remainder. The per-pass cap is enforced while paginating, so one backlogged docket cannot consume the whole job's API and summary budget, and it is applied before new entries are committed into the public data files so every newly accepted docket entry can be summarized in the same pass. If the cap interrupts a case, `docket_update_complete` is set to `false`, that case's checkpoint is not advanced, and overflow is retried on the next pass or daily run.
+
+### Filings without a description
+
+CourtListener often leaves an entry's `description` blank and puts the title in `recap_documents[].description`. A numbered entry like this is stored with the title of its main document, the one whose `attachment_number` is null, and `title_only: true`. An attachment's title is never used. Unnumbered entries without a description, mailing receipts and entries with no usable title or filing date are not stored.
+
+When a later poll finds a real description, it replaces the title, removes `title_only` and clears the summary so it is written again. Until then the summary reads: CourtListener lists this filing as “title”. Title-only entries never change a case's status, count as rulings, support a court transfer or go to the model.
+
+### One-time full reread
+
+Earlier versions skipped those filings and still marked the case as checked. The first docket run after the fix sets `docket_full_reread: true` on every existing case, including resolved ones, and records the date in `last_run.json` as `docket_full_reread_queued` so it happens only once. A flagged docket is read with no date filter. Its flag clears only after every page is read. Cases never read before go first, then flagged cases by latest activity. `docket_full_rereads_remaining` counts the dockets still waiting.
 
 ### CourtListener Request Budget
 
@@ -194,7 +204,7 @@ Before each request, the client consults `data/cl_request_log.json`, waits until
 
 Rolling-window waits, server `Retry-After` values, transport retries, and 5xx backoff must fit within `CL_TIME_BUDGET_SECONDS`. If a wait would exceed the remaining process budget, the client raises `RateLimitExceeded`; callers publish completed progress, preserve unfinished checkpoints, and defer the rest to a later daily run instead of sleeping indefinitely. The two scheduled phases are nominally separated by five and a half hours, so docket polls and paginated discovery queries normally avoid the same effective hourly window; the shared ledger still protects delayed or queued overlaps.
 
-The two scheduled docket runs check the RECAP index for recent activity across monitored dockets in groups of 20. Each run makes direct reads for up to 28 dockets per pass. At most half the slots go first to recent activity or unfinished pages, with the remainder filled from the oldest direct checkpoints. An empty or unavailable search result never advances a case. Filing dates overlap by two days. The next scheduled job resumes unfinished work, including when a rate limit interrupts the batch.
+The two scheduled docket runs check the RECAP index for recent activity across monitored dockets in groups of 20. Each run makes direct reads for up to 28 dockets per pass. At most half the slots go first to recent activity or unfinished pages, with the remainder filled from the oldest direct checkpoints. An empty or unavailable search result never advances a case. Filing dates overlap by 14 days. The next scheduled job resumes unfinished work, including when a rate limit interrupts the batch.
 
 With 112 monitored dockets this typically takes six index requests and 28 single-page reads per pass. Two normal passes a day plus 38 discovery queries use about 106 requests before pagination, retries and extra discovery lookups. The shared rolling ledger still controls all requests. A daily check is not a guarantee of a same-day direct read for every case. The RECAP index can lag or omit documentless entries.
 
@@ -212,7 +222,8 @@ Accepted entries are appended to the case during the run:
   "date": "2026-06-01",
   "raw_text": "ORDER granting motion...",
   "summary": null,
-  "significance": null
+  "significance": null,
+  "added": "2026-06-03"
 }
 ```
 
@@ -234,7 +245,7 @@ Those `summary: null` values are an internal, same-run state only. `scripts/summ
 
 ### Status and scope
 
-The status field controls polling. `active` means keep checking, including when the outcome is uncertain. `stayed` records an explicit stay order and keeps polling. `resolved` requires affirmative docket-level closure evidence, and any unfinished pages still get fetched. The public label identifies a supported development. A party filing, settlement conference, partial dismissal, appellate remand or grant of a dismissal motion alone cannot close a case.
+The status field controls polling. `active` means keep checking, including when the outcome is uncertain. `stayed` records an explicit stay order and keeps polling. `resolved` requires affirmative docket-level closure evidence, and any unfinished pages still get fetched. The public label identifies a supported development. A party filing, settlement conference, partial dismissal, appellate remand or grant of a dismissal motion alone cannot close a case. Neither can a closure entry stored more than 14 days after it was filed, if substantive or title-only filings are dated more than 14 days after it.
 
 ## Summarization and legal precision
 
@@ -246,7 +257,7 @@ The model can supply one factual sentence and up to four exact source excerpts. 
 
 The `brief` stores the development, its meaning, limits, source numbers, highlighted date, latest available date and record coverage. Each reference resolves to raw text inside that case. The associated page also links to the full CourtListener docket. These materials are docket descriptions. They can omit allegations, reasoning and entire filings.
 
-For the December 12 snapshot, 108 AI-assisted historical interpretations are keyed by CourtListener docket ID and anchored to the dated entries used. The other eight cases have only metadata. A source change invalidates its note. Later substantive activity takes priority while earlier context stays separately dated. Regeneration never sends the historical collection to Claude. It preserves raw entries, identifiers, filing dates and polling checkpoints. Unmatched legacy updates are marked separately and excluded from briefs.
+For the December 12 snapshot, 108 AI-assisted historical interpretations are keyed by CourtListener docket ID and anchored to the dated entries used. The other eight cases have only metadata. A change to a reviewed source invalidates its note. Filings stored after the review do not. The review date is the note's optional `reviewed` date, or `through` when it has none, so set `reviewed` on new notes. Substantive activity that is later than the reviewed period, or stored after the review and later than the brief's focus filing, takes priority while the reviewed text stays as separately dated background. Regeneration never sends the historical collection to Claude. It preserves raw entries, identifiers, filing dates and polling checkpoints. Unmatched legacy updates are marked separately and excluded from briefs.
 
 To regenerate locally with no API credentials, run
 
@@ -295,7 +306,9 @@ The site renderer lives in `taherezm/undergradtechlaw` under `tools/sidebar/inde
   "docket_entry_cap_reached": false,
   "summaries_generated": 0,
   "summaries_deferred": 0,
-  "max_summaries_per_run": 100,
+  "max_summaries_per_run": 250,
+  "docket_full_reread_queued": "YYYY-MM-DD",
+  "docket_full_rereads_remaining": 0,
   "max_docket_update_passes": 2,
   "discovery_last_run_date": "YYYY-MM-DD",
   "docket_last_run_date": "YYYY-MM-DD",
@@ -332,7 +345,7 @@ The job runs on Ubuntu with Python 3.11:
 9. Copy `data/cases.json` and `data/updates.json` into `iptl-iu-site/tools/sidebar/`.
 10. Commit and push changed tracker data to the site repository.
 11. Enforce the two-day discovery-coverage and incomplete-cycle health window after publication.
-12. A separate job [mirrors the published commit to Supabase](supabase/README.md) and compares all seven tables with the expected rows. It also runs if publication succeeded but the freshness gate failed.
+12. A separate job [mirrors the published commit to Supabase](supabase/README.md) and compares all seven tables with the expected rows. It also runs if publication succeeded but the freshness gate failed. A failed sync fails the run after the site is published.
 
 Because the site repository is served by GitHub Pages from `main`, the copied JSON files become available to the public tracker after the site repo deploys.
 
@@ -354,7 +367,7 @@ Routine maintenance checklist:
 
 1. Confirm the GitHub Actions workflow is active.
 2. Confirm repository secrets exist: `COURTLISTENER_API_KEY`, `ANTHROPIC_API_KEY`, `LEGAL_AI_MODEL`, and `IPTL_SITE_TOKEN`.
-3. Keep `MAX_SUMMARIES_PER_RUN` at `100` unless cost, timeout, or backlog data justifies a change.
+3. Keep `MAX_SUMMARIES_PER_RUN` at `250` unless cost, timeout, or backlog data justifies a change.
 4. Run `python scripts/validate_tracker_data.py` before committing hand-edited data.
 5. Check the site renderer contract before changing the public tracker HTML.
 
@@ -460,6 +473,8 @@ Each `docket_entries` item stores:
 - `raw_text`
 - `summary`
 - `significance`
+- `added`: date the entry was stored or last given a description. Entries stored before this field existed do not have it.
+- `title_only`: `true` when `raw_text` is only the document title
 
 `raw_text` is retained in the pipeline data because summarization and validation need source text. The public renderer controls what is exposed to users.
 
@@ -517,7 +532,7 @@ Optional environment variables:
 - `MAX_DISCOVERY_PASSES_PER_JOB`: maximum resumable discovery passes per workflow job. Defaults to `20`.
 - `MAX_DISCOVERY_JOB_SECONDS`: discovery runner wall-clock budget before publishing its cursor. Defaults to `2700` (45 minutes).
 - `MAX_DISCOVERY_STALENESS_DAYS`: completed-coverage and incomplete-cycle grace window used by the post-publication health check. Defaults to `2`.
-- `MAX_SUMMARIES_PER_RUN`: maximum number of new docket-entry summaries to generate per pass. Defaults to `100`.
+- `MAX_SUMMARIES_PER_RUN`: maximum number of new docket-entry summaries to generate per pass. Defaults to `100` and is set to `250` in GitHub Actions.
 - `MAX_DOCKET_UPDATE_PASSES`: maximum number of docket-update/summarization passes per workflow job. Defaults to `2` in GitHub Actions.
 - `FORCE_DISCOVERY`: set to `1`, `true`, or `yes` to force discovery when the completed checkpoint is already today; an active cursor always resumes without this flag.
 - `RESET_COURTLISTENER_RATE_LIMIT_STATE`: clears the prior run-level rate-limit flag for a standalone discovery phase. The workflow sets this automatically.

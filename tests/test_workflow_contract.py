@@ -68,12 +68,14 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("id-token: write", mirror)
         self.assertIn("contents: read", mirror)
         self.assertNotIn("secrets.", mirror)
-        self.assertIn("continue-on-error: ${{ inputs.phase != 'mirror' }}", mirror)
+        # A failed sync must fail the run, on the schedule as well as by hand.
+        self.assertNotIn("continue-on-error", mirror)
         self.assertIn("python -m scripts.db.sync_supabase --github-oidc --strict", mirror)
 
     def test_daily_budget_and_no_checkpoint_advancement_from_search(self) -> None:
         self.assertIn("CL_REQUESTS_PER_HOUR: ${{ vars.CL_REQUESTS_PER_HOUR }}", self.workflow)
         self.assertIn("MAX_DIRECT_DOCKETS: 28", self.workflow)
+        self.assertIn("MAX_SUMMARIES_PER_RUN: 250", self.workflow)
         self.assertNotIn("CL_BATCHED_CHANGE_DETECTION: 1", self.workflow)
         self.assertIn("ref: main", self.workflow)
         self.assertNotIn("10 / 100 / 250", self.workflow)

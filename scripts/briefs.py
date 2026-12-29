@@ -12,6 +12,7 @@ except ModuleNotFoundError:
 
 
 NOTES = json.loads(Path(__file__).with_name("record_notes.json").read_text(encoding="utf-8"))
+CLOSURE_WINDOW_DAYS = 14
 # event -> visible label, compatible stage, procedural meaning, specific missing evidence
 READINGS = {
     "complaint": ("Complaint filed", "newly_filed", "The complaint states the plaintiff’s allegations.",
@@ -47,6 +48,9 @@ READINGS = {
     "dismissal_notice": ("Dismissal notice", "motion_practice",
                          "The entry records a voluntary dismissal filing.",
                          "Check which parties and claims it covers before treating the entire case as closed."),
+    "earlier_closure": ("Closure recorded, later activity", "unknown",
+                        "An entry records closure of this docket, but filings continued more than two weeks later.",
+                        "Check the later filings to confirm whether the case was reopened or remains closed."),
     "judgment": ("Judgment entered", "judgment", "The court entered judgment on this docket.",
                  "The judgment itself controls its scope and relief."),
     "scheduling": ("Case schedule", "motion_practice", "The court addressed how the case will proceed.",
@@ -65,6 +69,8 @@ READINGS = {
 
 def subject(entries):
     for e in entries:
+        if e.get("title_only"):
+            continue
         raw = ev.text(e["raw_text"]).lower()
         if any(flag in raw[:160] for flag in ("disregard", "deficient", "re-file", "error", "incorrect")):
             continue
@@ -86,14 +92,24 @@ def subject(entries):
     return "", [], "unknown"
 
 
+def added_after_review(note, entry):
+    """Entries stored since the review. Notes can give its date as 'reviewed'.
+
+    Entries stored before the 'added' field existed were available to every reviewer.
+    """
+    return ev.added(entry) > (note.get("reviewed") or note["through"])
+
+
 def record_note(case, entries):
     """Invalidate an interpretation if even one reviewed source was edited or removed."""
     note = NOTES.get(str(case.get("courtlistener_docket_id")))
     if not note:
         return None
     # A review that began mid-docket can survive the import of older pages.
-    # Changes within the reviewed interval still invalidate the entire note.
-    cutoff = [e for e in entries if note.get("since", "") <= ev.day(e) <= note["through"]]
+    # So can filings that were stored after the review, whatever their date.
+    # Changes to the reviewed entries still invalidate the entire note.
+    cutoff = [e for e in entries if note.get("since", "") <= ev.day(e) <= note["through"]
+              and not added_after_review(note, e)]
     if not set(note["refs"] + note.get("issue_refs", [])) <= {ev.number(e) for e in cutoff}:
         return None
     if ev.fingerprint(cutoff) != note["digest"]:
@@ -108,11 +124,24 @@ def model_ok(case, entry):
     return ev.supported_summary(result, ev.packet(case, entry), ev.event_type(entry))
 
 
+def outdated_closure(closure, entries):
+    """An old closure found late cannot close a docket that kept receiving filings."""
+    filed = ev.day(closure)
+    if (ev.days_between(filed, ev.added(closure)) or 0) <= CLOSURE_WINDOW_DAYS:
+        return False
+    return any(ev.days_between(filed, ev.day(e)) > CLOSURE_WINDOW_DAYS
+               and (e.get("title_only") or ev.event_type(e) not in ev.ROUTINE) for e in entries)
+
+
 def replay(entries):
     """'active' means continue checking. Never display it as a legal conclusion."""
     state, source = "active", None
     for e in entries:
+        if e.get("title_only"):
+            continue
         change = ev.status_change(e["raw_text"])
+        if change == "resolved" and outdated_closure(e, entries):
+            continue
         if change:
             state, source = change, e
         elif state == "stayed" and ev.event_type(e) in {"dismissal_notice", "judgment", "grant", "denial"}:
@@ -156,7 +185,9 @@ def build(case):
                 "status_ref": None, "issue_refs": []}, "active", category
 
     note = record_note(case, entries)
-    fresh = [e for e in entries if note and ev.day(e) > note["through"] and ev.event_type(e) not in ev.ROUTINE]
+    fresh = [e for e in entries if note and ev.event_type(e) not in ev.ROUTINE
+             and (ev.day(e) > note["through"]
+                  or added_after_review(note, e) and ev.before(by_ref[note["focus"]], e))]
     if note and not fresh:
         target = by_ref[note["focus"]]
         label, stage = note["label"], note["stage"]
@@ -166,6 +197,8 @@ def build(case):
     else:
         target = select(fresh or entries)
         kind = ev.event_type(target)
+        if kind == "closed" and state != "resolved":
+            kind = "earlier_closure"
         label, stage, effect, limit = READINGS[kind]
         refs = [ev.number(target)]
         if model_ok(case, target):
@@ -192,6 +225,8 @@ def build(case):
         limit += " A stay was ordered earlier. Its current scope needs confirmation."
     if state == "resolved" and stage not in {"resolved", "judgment"}:
         label = "Closure recorded"
+        # A closure stored after the review ends the stay that the review described.
+        stage = "resolved" if stage == "stayed" else stage
     brief = {
         "label": label, "stage": stage, "method": method, "issue": issue,
         "issue_refs": issue_refs, "development": development, "effect": effect, "limit": limit,

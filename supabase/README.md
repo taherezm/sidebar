@@ -11,8 +11,8 @@ on the next sync. See the [table mapping](../sqlite/README.md) for each source f
 From **Actions → Sidebar — Scheduled Update → Run workflow**, select `main` and the
 `mirror` phase. This tests and republishes the current snapshot without polling
 CourtListener or calling the summarizer. The mirror job fails on a missing
-configuration, rejected write or mismatch. On scheduled updates, sync errors
-appear as warnings after publication. Check the mirror step for seven `[OK]`
+configuration, rejected write or mismatch. This applies to scheduled updates
+too, so a failed sync fails the run after the site is published. Check the mirror step for seven `[OK]`
 lines and `Supabase sync complete.`
 
 ```sql
