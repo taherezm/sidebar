@@ -537,46 +537,6 @@ Optional environment variables:
 - `FORCE_DISCOVERY`: set to `1`, `true`, or `yes` to force discovery when the completed checkpoint is already today; an active cursor always resumes without this flag.
 - `RESET_COURTLISTENER_RATE_LIMIT_STATE`: clears the prior run-level rate-limit flag for a standalone discovery phase. The workflow sets this automatically.
 
-## Local Development
-
-Create a virtual environment and install dependencies:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-```
-
-Run the deterministic regression suite:
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-Run the production-equivalent pipeline order locally. These commands use live CourtListener and Anthropic credentials, consume quota/spend, and rewrite canonical files in `data/`:
-
-```bash
-export COURTLISTENER_API_KEY=...
-export ANTHROPIC_API_KEY=...
-export LEGAL_AI_MODEL=...
-
-python scripts/run_docket_update_passes.py
-python scripts/run_discovery_passes.py
-python scripts/validate_tracker_data.py
-```
-
-For production-equivalent ordering, run `scripts/run_docket_update_passes.py` before `scripts/run_discovery_passes.py`. The scheduled workflow targets different rolling-hour quota windows with two docket batches and a separate discovery job each day, while the shared ledger handles delays or queued overlaps. `scripts/discover_cases.py`, `scripts/update_dockets.py`, and `scripts/summarize.py` remain available for targeted local debugging, but the two pass runners are the normal production entrypoints.
-
-Validate the site renderer contract against a local checkout of the site repository:
-
-```bash
-python scripts/validate_site_renderer.py /path/to/undergradtechlaw/tools/sidebar/index.html
-```
-
-Use `scripts/regenerate_case_summaries.py` only for an intentional maintenance/backfill pass over existing data; it is not part of the scheduled workflow. On environments where the interpreter is named `python3`, substitute `python3` in the commands above.
-
-The generated JSON files in `data/` should be committed only when intentionally updating tracker state. If you are testing classifier behavior, use a small `MAX_DISCOVERY_CANDIDATES` value to avoid unnecessary API calls.
-
 ## Public Data Caveat
 
 The tracker is an automated research aid. It is not legal advice, and docket summaries should be treated as public-facing abstracts of docket activity, not as authoritative statements of liability, merits, or procedural rights. The source of record remains the court docket and underlying filings.
