@@ -503,14 +503,14 @@
     "id:75577961",
     "id:75573355"
   ],
-  "entries_updated": 0,
+  "entries_updated": 264,
   "docket_update_complete": false,
-  "summaries_generated": 0,
+  "summaries_generated": 264,
   "docket_last_run_date": "2026-12-26",
-  "courtlistener_rate_limited": false,
+  "courtlistener_rate_limited": true,
   "docket_entry_cap_reached": false,
   "summaries_deferred": 0,
-  "max_summaries_per_run": 100,
+  "max_summaries_per_run": 250,
   "discovery_candidate_cap_reached": false,
   "discovery_last_run_date": "2026-12-29",
   "max_docket_update_passes": 2,
@@ -523,6 +523,8 @@
   "discovery_passes_run": 1,
   "max_discovery_passes_per_job": 20,
   "discovery_job_stop_reason": "complete",
-  "docket_rotation_remaining": 130,
-  "dockets_checked": 0
+  "docket_rotation_remaining": 107,
+  "dockets_checked": 1,
+  "docket_full_reread_queued": "2026-12-30",
+  "docket_full_rereads_remaining": 121
 }
