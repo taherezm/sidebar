@@ -127,12 +127,12 @@ Rejected dockets are kept because broad keyword searches repeatedly surface fals
 
 ### Relevance Classification
 
-The pipeline first attempts deterministic classification using term matching:
+A keyword screen first looks for both kinds of term in the filing excerpts:
 
 - AI terms: `artificial intelligence`, `generative`, `OpenAI`, `Anthropic`, `ChatGPT`, `LLM`, `machine learning`, `training data`, `stable diffusion`, `neural network`, etc.
 - IP claim terms: copyright, patent, trade secret, DTSA, right of publicity, voice cloning, deepfake, DMCA 1202, trademark, and related statutory markers.
 
-If the deterministic classifier cannot confidently mark a candidate relevant, the configured model provider is used as a legal classifier. The classifier is prompted to decide whether the case is primarily or substantially about intellectual property claims arising from or directly involving AI systems, AI-generated content, or AI training data. It must return strict JSON:
+A keyword match is only a hint. Every candidate then goes to the configured model provider for a relevance review, because a passing mention in a footnote or citation can match both lists. The review is prompted to decide whether the case is primarily or substantially about intellectual property claims arising from or directly involving AI systems, AI-generated content, or AI training data. It must return strict JSON:
 
 ```json
 {
@@ -143,7 +143,7 @@ If the deterministic classifier cannot confidently mark a candidate relevant, th
 }
 ```
 
-Low-confidence or irrelevant results are rejected unless the deterministic fallback can independently identify both an AI signal and an IP claim signal. A transport error, malformed model response, or other transient classifier failure is not a rejection: the normalized candidate remains in `pending_candidates` for the next discovery run.
+Low-confidence or irrelevant results are rejected, and keywords cannot overrule the review. The run log records each decision with its reason and the matched text. Rejections that the keyword screen had matched appear as workflow warnings that begin with "Check this rejection." A transport error, malformed or unclear model response, or other transient failure is not a rejection: the normalized candidate remains in `pending_candidates` for the next discovery run.
 
 ### Case Record Construction
 

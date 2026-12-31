@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+import io
+import json
+import os
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -96,7 +102,7 @@ class DiscoveryEvidenceTests(unittest.TestCase):
             recap_result(10001, "Author v. Anthropic PBC", [], suit_nature="820 Copyright"),
             source="caseName:Anthropic",
         )
-        self.assertFalse(discover_cases.fallback_classification(candidate)["relevant"])
+        self.assertFalse(discover_cases.keyword_screen(candidate)["relevant"])
 
     def test_search_requests_recap_results_with_highlighting(self) -> None:
         client = RecordingCourtListenerClient()
@@ -160,7 +166,7 @@ class DiscoveryEvidenceTests(unittest.TestCase):
             source='"machine learning" patent infringement',
         )
 
-        classification = discover_cases.fallback_classification(candidate)
+        classification = discover_cases.keyword_screen(candidate)
 
         self.assertTrue(classification["relevant"])
         self.assertIn("patent infringement", classification["claims"])
@@ -182,7 +188,7 @@ class DiscoveryEvidenceTests(unittest.TestCase):
             )
         )
 
-        classification = discover_cases.fallback_classification(candidate)
+        classification = discover_cases.keyword_screen(candidate)
 
         self.assertTrue(classification["relevant"])
         self.assertIn("patent infringement", classification["claims"])
@@ -207,7 +213,7 @@ class DiscoveryEvidenceTests(unittest.TestCase):
             source='"generative AI" patent',
         )
 
-        classification = discover_cases.fallback_classification(candidate)
+        classification = discover_cases.keyword_screen(candidate)
 
         self.assertFalse(classification["relevant"])
 
@@ -234,7 +240,7 @@ class DiscoveryEvidenceTests(unittest.TestCase):
             )
         )
 
-        classification = discover_cases.fallback_classification(candidate)
+        classification = discover_cases.keyword_screen(candidate)
 
         self.assertTrue(classification["relevant"])
         self.assertIn("AI Recipient Validation", candidate["snippet"])
@@ -281,7 +287,7 @@ class DiscoveryEvidenceTests(unittest.TestCase):
 
         for label, result in fixtures.items():
             with self.subTest(case=label):
-                classification = discover_cases.fallback_classification(
+                classification = discover_cases.keyword_screen(
                     candidate_from(result, source='"artificial intelligence"')
                 )
                 self.assertFalse(classification["relevant"])
@@ -344,7 +350,7 @@ class DiscoveryEvidenceTests(unittest.TestCase):
         candidate = candidates["id:73687886"]
         self.assertIn("COMPLAINT FOR PATENT INFRINGEMENT", candidate["snippet"])
         self.assertIn("AI Recipient Validation", candidate["snippet"])
-        self.assertTrue(discover_cases.fallback_classification(candidate)["relevant"])
+        self.assertTrue(discover_cases.keyword_screen(candidate)["relevant"])
 
     def test_pending_candidate_round_trip_preserves_aggregated_evidence(self) -> None:
         candidate = candidate_from(
@@ -372,7 +378,85 @@ class DiscoveryEvidenceTests(unittest.TestCase):
         self.assertFalse(invalid)
         self.assertEqual(len(pending), 1)
         self.assertIn("AI Recipient Validation", pending[0]["snippet"])
-        self.assertTrue(discover_cases.fallback_classification(pending[0])["relevant"])
+        self.assertTrue(discover_cases.keyword_screen(pending[0])["relevant"])
+
+
+class RelevanceReviewTests(unittest.TestCase):
+    """Run discovery end to end with canned review answers. No API is called."""
+
+    SENTENCING = recap_result(
+        73900001,
+        "John Roe, Petitioner v. United States",
+        [recap_document(
+            "Whether the career offender guideline covers state drug convictions. "
+            "See Copyright Office report; a machine learning survey of sentencing data.",
+            description="Petition",
+        )],
+    )
+    COPYRIGHT = recap_result(
+        73900002,
+        "Author v. Model Company",
+        [recap_document("COMPLAINT for copyright infringement. Defendant copied books as training data.")],
+        cause="17:501 Copyright Infringement",
+    )
+
+    def discover(self, result: dict[str, Any], answer: Any) -> tuple[list[Any], dict[str, Any], str, Any]:
+        with tempfile.TemporaryDirectory() as tmp:
+            cases, last_run = Path(tmp) / "cases.json", Path(tmp) / "last_run.json"
+            cases.write_text("[]", encoding="utf-8")
+            last_run.write_text(json.dumps({"discovery_last_run_date": "2026-07-28"}), encoding="utf-8")
+            reply = {"side_effect": answer} if isinstance(answer, Exception) else {
+                "return_value": answer if isinstance(answer, str) else json.dumps(answer)}
+            env = {"COURTLISTENER_API_KEY": "test", "ANTHROPIC_API_KEY": "test",
+                   "LEGAL_AI_MODEL": "test", "GITHUB_ACTIONS": "true"}
+            with (
+                patch.multiple(discover_cases, CASES_PATH=cases, LAST_RUN_PATH=last_run, SEARCH_QUERIES=["q0"]),
+                patch.object(discover_cases, "CourtListenerClient"),
+                patch.object(discover_cases, "Anthropic"),
+                patch.object(discover_cases, "utc_today", return_value=date(2026, 7, 30)),
+                patch.object(discover_cases, "rss_docket_numbers", return_value=[]),
+                patch.object(discover_cases, "search_case_page", return_value=([result], "")),
+                patch.object(discover_cases, "anthropic_message", **reply) as model,
+                patch.dict(os.environ, env),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                discover_cases.main()
+            return (json.loads(cases.read_text(encoding="utf-8")),
+                    json.loads(last_run.read_text(encoding="utf-8")), output.getvalue(), model)
+
+    def test_review_overrules_a_keyword_match_and_flags_it(self) -> None:
+        self.assertTrue(discover_cases.keyword_screen(candidate_from(self.SENTENCING))["relevant"])
+        for answer in (
+            {"relevant": False, "confidence": "high", "reason": "A sentencing appeal.", "claims": []},
+            {"relevant": True, "confidence": "low", "reason": "A sentencing appeal.", "claims": ["copyright"]},
+        ):
+            with self.subTest(answer=answer):
+                cases, state, output, model = self.discover(self.SENTENCING, answer)
+                self.assertEqual(cases, [])
+                self.assertIn("id:73900001", state["rejected_dockets"])
+                model.assert_called_once()
+                warning = next(line for line in output.splitlines() if line.startswith("::warning::Check this"))
+                for detail in ("John Roe", "A sentencing appeal.", "machine learning survey"):
+                    self.assertIn(detail, warning)
+
+    def test_supported_case_is_accepted_after_review(self) -> None:
+        answer = {"relevant": True, "confidence": "high", "reason": "Books used for training.", "claims": []}
+        cases, _, output, model = self.discover(self.COPYRIGHT, answer)
+        self.assertEqual([c["name"] for c in cases], ["Author v. Model Company"])
+        self.assertEqual(cases[0]["claims"], ["copyright infringement"])
+        self.assertIn("Relevance review accepted", output)
+        prompt = model.call_args.args[1]
+        self.assertIn("a hint, not evidence", prompt)
+        self.assertIn("copyright infringement terms", prompt)
+
+    def test_unavailable_or_unclear_review_waits_for_a_retry(self) -> None:
+        for answer in (RuntimeError("outage"), "not JSON", {"relevant": "false", "confidence": "high"}, {}):
+            with self.subTest(answer=answer):
+                cases, state, _, _ = self.discover(self.COPYRIGHT, answer)
+                self.assertEqual(cases, [])
+                self.assertNotIn("id:73900002", state.get("rejected_dockets", []))
+                self.assertEqual(state["discovery_incomplete_reason"], "classification")
+                self.assertEqual(len(state["discovery_cursor"]["pending_candidates"]), 1)
 
 
 if __name__ == "__main__":
